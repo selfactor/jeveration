@@ -1,0 +1,111 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Jeveration MLX — Single-Pass Image Stream</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="header-row">
+        <div class="brand">
+          <h1 class="brand-title">Jeveration</h1>
+          <span class="status-pill" id="model-status" data-state="loading">
+            <span class="status-dot" aria-hidden="true"></span>
+            <span id="model-status-text">Loading MLX weights...</span>
+          </span>
+        </div>
+
+        <dl class="telemetry" aria-label="Generation statistics">
+          <div class="stat">
+            <dt>Images</dt>
+            <dd id="stat-count">0</dd>
+          </div>
+          <div class="stat">
+            <dt>Total time</dt>
+            <dd id="stat-total">0.00s</dd>
+          </div>
+          <div class="stat">
+            <dt>Average</dt>
+            <dd id="stat-avg">—</dd>
+          </div>
+        </dl>
+      </div>
+
+      <form class="prompt-form" id="prompt-form" novalidate>
+        <label class="sr-only" for="prompt-input">Image prompt</label>
+        <input
+          id="prompt-input"
+          name="prompt"
+          type="text"
+          maxlength="1500"
+          autocomplete="off"
+          placeholder="Describe an image to generate continuously with random seeds..."
+          required
+        >
+        <div class="controls">
+          <button type="submit" id="btn-generate" class="btn btn-primary" disabled>
+            Generate
+          </button>
+          <button type="button" id="btn-stop" class="btn btn-stop" disabled>
+            Stop
+          </button>
+          <button type="button" id="btn-clear" class="btn btn-ghost" disabled>
+            Clear
+          </button>
+        </div>
+      </form>
+
+      <p class="error-banner" id="error-banner" role="alert" hidden></p>
+    </div>
+  </header>
+
+  <main class="stage">
+    <section class="empty-state" id="empty-state">
+      <h2 class="empty-title">One forward pass, continuous random seeds</h2>
+      <p class="empty-copy">
+        Enter a prompt above to stream 512&times;512 images locally on Apple Silicon. Each frame reports its generation time alongside the running total.
+      </p>
+      <div class="sample-prompts" id="sample-prompts" aria-label="Example prompts">
+        <button type="button" class="chip" data-prompt="A lone pine tree on a small island in a calm lake at dawn.">
+          Pine tree on a calm lake at dawn
+        </button>
+        <button type="button" class="chip" data-prompt="A sunlit ceramic coffee cup on a worn oak table, 35mm film photo.">
+          Sunlit coffee cup on oak table
+        </button>
+        <button type="button" class="chip" data-prompt="A stone cottage with a thatched roof and wildflowers in the countryside.">
+          Stone cottage with wildflowers
+        </button>
+        <button type="button" class="chip" data-prompt="A red lighthouse standing on dark coastal rocks under moody clouds.">
+          Red lighthouse on coastal rocks
+        </button>
+      </div>
+    </section>
+
+    <section class="grid-section" id="grid-section" hidden>
+      <div class="active-prompt-bar" id="active-prompt-bar">
+        <span class="active-prompt-label">Prompt</span>
+        <span class="active-prompt-text" id="active-prompt-text"></span>
+      </div>
+      <div class="image-grid" id="image-grid" aria-live="polite"></div>
+    </section>
+  </main>
+
+  <dialog class="lightbox" id="lightbox" aria-label="Full size image preview">
+    <div class="lightbox-frame">
+      <img id="lightbox-img" alt="">
+      <div class="lightbox-footer">
+        <div class="lightbox-meta">
+          <p class="lightbox-prompt" id="lightbox-prompt"></p>
+          <p class="lightbox-stats" id="lightbox-stats"></p>
+        </div>
+        <button type="button" class="btn btn-ghost" id="lightbox-close">Close</button>
+      </div>
+    </div>
+  </dialog>
+
+  <script src="/app.js" defer></script>
+</body>
+</html>

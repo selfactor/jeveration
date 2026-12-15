@@ -1,0 +1,8 @@
+.venv/
+weights/
+jeveration-mlx-port/
+samples/
+output.png
+__pycache__/
+*.pyc
+.DS_Store
