@@ -22,7 +22,8 @@
   const lightboxPrompt = document.getElementById("lightbox-prompt");
   const lightboxStats = document.getElementById("lightbox-stats");
   const lightboxClose = document.getElementById("lightbox-close");
-  const sizePreset = document.getElementById("size-preset");
+  const aspectPreset = document.getElementById("aspect-preset");
+  const resolutionPreset = document.getElementById("resolution-preset");
   const dimWidth = document.getElementById("dim-width");
   const dimHeight = document.getElementById("dim-height");
   const btnSwapDims = document.getElementById("btn-swap-dims");
@@ -46,9 +47,19 @@
   let enhanceAvailable = true;
 
   const DEFAULT_DIM_NOTE = "Native render 512\u00d7512, center-cropped then resized.";
-  const SIZE_PRESETS = ["512x512", "1024x1024", "1280x720", "720x1280", "1024x768", "768x1024"];
   const MIN_DIMENSION = 64;
   const MAX_DIMENSION = 2048;
+  // Aspect ratio (shape) and resolution (long edge in px) are independent
+  // controls; together they derive width/height. See AX-WEB-SIZE-CONTROLS.
+  const ASPECTS = {
+    "21:9": [21, 9],
+    "16:9": [16, 9],
+    "4:3": [4, 3],
+    "1:1": [1, 1],
+    "3:4": [3, 4],
+    "9:16": [9, 16],
+  };
+  const RESOLUTIONS = [512, 1024, 1536, 2048];
 
   function formatSeconds(ms) {
     return (ms / 1000).toFixed(2) + "s";
@@ -80,7 +91,8 @@
     promptInput.disabled = running || enhancing;
     btnStop.disabled = !running;
     btnClear.disabled = imageCount === 0 && !running;
-    sizePreset.disabled = running || enhancing;
+    aspectPreset.disabled = running || enhancing;
+    resolutionPreset.disabled = running || enhancing;
     dimWidth.disabled = running || enhancing;
     dimHeight.disabled = running || enhancing;
     btnSwapDims.disabled = running || enhancing;
@@ -101,18 +113,100 @@
   }
 
   function isDimsUntouched() {
-    return sizePreset.value === "512x512" && dimWidth.value === "512" && dimHeight.value === "512";
+    return dimWidth.value === "512" && dimHeight.value === "512";
   }
 
-  function syncPresetFromInputs() {
-    const key = dimWidth.value.trim() + "x" + dimHeight.value.trim();
-    sizePreset.value = SIZE_PRESETS.includes(key) ? key : "custom";
+  function roundDimension(value) {
+    return Math.min(MAX_DIMENSION, Math.max(MIN_DIMENSION, Math.round(value / 16) * 16));
+  }
+
+  // Width/height for a w/h ratio at the given long-edge resolution.
+  function dimsForRatio(ratio, longEdge) {
+    if (ratio >= 1) {
+      var width = longEdge;
+      return { width: width, height: roundDimension(width / ratio) };
+    }
+    var height = longEdge;
+    return { width: roundDimension(height * ratio), height: height };
+  }
+
+  function dimsForAspect(aspectKey, longEdge) {
+    const parts = ASPECTS[aspectKey];
+    return dimsForRatio(parts[0] / parts[1], longEdge);
+  }
+
+  // Each select mirrors its own axis of the current W/H fields: an exact
+  // match when the fields fit, otherwise Custom. They never contradict W/H.
+  function syncSizeSelects() {
+    const width = Number(dimWidth.value);
+    const height = Number(dimHeight.value);
+    const longEdge = Math.max(width, height);
+    resolutionPreset.value = RESOLUTIONS.includes(longEdge) ? String(longEdge) : "custom";
+    let matchedAspect = "custom";
+    if (Number.isInteger(width) && Number.isInteger(height) && width > 0 && height > 0) {
+      // Match our own derived dims first, then exact-ratio dims (e.g. an
+      // enhancer's 800x600, whose short side we would round to 608).
+      for (const key of Object.keys(ASPECTS)) {
+        const dims = dimsForAspect(key, longEdge);
+        if (dims.width === width && dims.height === height) {
+          matchedAspect = key;
+          break;
+        }
+      }
+      if (matchedAspect === "custom") {
+        for (const key of Object.keys(ASPECTS)) {
+          const parts = ASPECTS[key];
+          if (width * parts[1] === height * parts[0]) {
+            matchedAspect = key;
+            break;
+          }
+        }
+      }
+    }
+    aspectPreset.value = matchedAspect;
+  }
+
+  function applyAspectChange() {
+    const parts = ASPECTS[aspectPreset.value];
+    if (!parts) {
+      return;
+    }
+    const current = readDims();
+    const longEdge =
+      Number.isInteger(current.width) && Number.isInteger(current.height)
+        ? Math.max(current.width, current.height)
+        : 512;
+    const dims = dimsForAspect(aspectPreset.value, longEdge);
+    dimWidth.value = String(dims.width);
+    dimHeight.value = String(dims.height);
+    syncSizeSelects();
+    dimNote.textContent = DEFAULT_DIM_NOTE;
+  }
+
+  function applyResolutionChange() {
+    const longEdge = Number(resolutionPreset.value);
+    if (!Number.isInteger(longEdge)) {
+      return;
+    }
+    const current = readDims();
+    let dims;
+    if (ASPECTS[aspectPreset.value]) {
+      dims = dimsForAspect(aspectPreset.value, longEdge);
+    } else if (current.valid) {
+      dims = dimsForRatio(current.width / current.height, longEdge);
+    } else {
+      dims = dimsForRatio(1, longEdge);
+    }
+    dimWidth.value = String(dims.width);
+    dimHeight.value = String(dims.height);
+    syncSizeSelects();
+    dimNote.textContent = DEFAULT_DIM_NOTE;
   }
 
   function applyModelDims(width, height) {
     dimWidth.value = String(width);
     dimHeight.value = String(height);
-    syncPresetFromInputs();
+    syncSizeSelects();
     dimNote.textContent = "Size suggested by the enhancer \u2014 edit to override.";
   }
 
@@ -514,17 +608,11 @@
     }
   });
 
-  sizePreset.addEventListener("change", () => {
-    if (sizePreset.value !== "custom") {
-      const parts = sizePreset.value.split("x");
-      dimWidth.value = parts[0];
-      dimHeight.value = parts[1];
-    }
-    dimNote.textContent = DEFAULT_DIM_NOTE;
-  });
+  aspectPreset.addEventListener("change", applyAspectChange);
+  resolutionPreset.addEventListener("change", applyResolutionChange);
   for (const input of [dimWidth, dimHeight]) {
     input.addEventListener("input", () => {
-      syncPresetFromInputs();
+      syncSizeSelects();
       dimNote.textContent = DEFAULT_DIM_NOTE;
     });
   }
@@ -532,7 +620,7 @@
     const width = dimWidth.value;
     dimWidth.value = dimHeight.value;
     dimHeight.value = width;
-    syncPresetFromInputs();
+    syncSizeSelects();
     dimNote.textContent = DEFAULT_DIM_NOTE;
     dimWidth.focus();
   });
@@ -544,7 +632,7 @@
     }
   });
 
-  syncPresetFromInputs();
+  syncSizeSelects();
   updateStats();
   updateControls();
   pollStatus();

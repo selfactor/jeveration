@@ -29,7 +29,7 @@ A minimal local web demo for [Jeveration](https://github.com/c2p-cmd/jeveration-
    - Click **Stop** to interrupt the loop.
    - Click **Clear** to wipe the grid and return to the empty state.
    - Click any generated image to inspect it at full resolution.
-   - Use the **Size** preset or width/height fields to pick an output size before generating.
+   - Use the independent **Aspect ratio** and **Resolution** (long-edge) selects, or the width/height fields, to pick an output size before generating. Aspect changes keep the resolution; resolution changes keep the aspect. Editing width/height directly switches the selects to Custom unless they match exactly.
    - Optionally tick **Enhance prompt with Selfactor** to rewrite your prompt once per run via the `imagePromptEnhance` workload (round-robin over `codex-terra`, `claude-sonnet`, `muse-ember`; defined in [`.selfactor/model.yaml`](.selfactor/model.yaml)). The UI shows which model enhanced the prompt. If you leave the size untouched, dimensions suggested by the enhancer are applied; sizes you chose always win. If enhancement fails, generation continues with your original prompt.
 
 ## CLI Demo
