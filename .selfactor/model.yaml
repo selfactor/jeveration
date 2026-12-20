@@ -1,0 +1,8 @@
+models:
+  workloads:
+    imagePromptEnhance:
+      type: roundRobin
+      models:
+        - codex-terra
+        - claude-sonnet
+        - muse-ember

@@ -35,27 +35,88 @@
       </div>
 
       <form class="prompt-form" id="prompt-form" novalidate>
-        <label class="sr-only" for="prompt-input">Image prompt</label>
-        <input
-          id="prompt-input"
-          name="prompt"
-          type="text"
-          maxlength="1500"
-          autocomplete="off"
-          placeholder="Describe an image to generate continuously with random seeds..."
-          required
-        >
-        <div class="controls">
-          <button type="submit" id="btn-generate" class="btn btn-primary" disabled>
-            Generate
-          </button>
-          <button type="button" id="btn-stop" class="btn btn-stop" disabled>
-            Stop
-          </button>
-          <button type="button" id="btn-clear" class="btn btn-ghost" disabled>
-            Clear
-          </button>
+        <div class="prompt-row">
+          <label class="sr-only" for="prompt-input">Image prompt</label>
+          <input
+            id="prompt-input"
+            name="prompt"
+            type="text"
+            maxlength="1500"
+            autocomplete="off"
+            placeholder="Describe an image to generate continuously with random seeds..."
+            required
+          >
+          <div class="controls">
+            <button type="submit" id="btn-generate" class="btn btn-primary" disabled>
+              Generate
+            </button>
+            <button type="button" id="btn-stop" class="btn btn-stop" disabled>
+              Stop
+            </button>
+            <button type="button" id="btn-clear" class="btn btn-ghost" disabled>
+              Clear
+            </button>
+          </div>
         </div>
+
+        <div class="options-row">
+          <div class="dim-controls" role="group" aria-label="Output dimensions">
+            <label class="dim-field">
+              Size
+              <select id="size-preset" aria-label="Size preset">
+                <option value="512x512" selected>Square · 512×512</option>
+                <option value="1024x1024">Square · 1024×1024</option>
+                <option value="1280x720">Landscape · 1280×720</option>
+                <option value="720x1280">Portrait · 720×1280</option>
+                <option value="1024x768">Classic · 1024×768</option>
+                <option value="768x1024">Classic portrait · 768×1024</option>
+                <option value="custom">Custom</option>
+              </select>
+            </label>
+            <label class="dim-field">
+              Width
+              <input
+                id="dim-width"
+                type="number"
+                min="64"
+                max="2048"
+                step="16"
+                value="512"
+                inputmode="numeric"
+                aria-label="Output width in pixels"
+              >
+            </label>
+            <button
+              type="button"
+              id="btn-swap-dims"
+              class="btn-swap"
+              aria-label="Swap width and height"
+              title="Swap width and height"
+            >⇄</button>
+            <label class="dim-field">
+              Height
+              <input
+                id="dim-height"
+                type="number"
+                min="64"
+                max="2048"
+                step="16"
+                value="512"
+                inputmode="numeric"
+                aria-label="Output height in pixels"
+              >
+            </label>
+            <span class="dim-note" id="dim-note">Native render 512×512, center-cropped then resized.</span>
+          </div>
+
+          <label class="enhance-toggle">
+            <input type="checkbox" id="enhance-toggle">
+            <span>Enhance prompt with Selfactor</span>
+            <span class="enhance-sub" id="enhance-sub">workload imagePromptEnhance · round-robin</span>
+          </label>
+        </div>
+
+        <p class="enhance-status" id="enhance-status" role="status" hidden></p>
       </form>
 
       <p class="error-banner" id="error-banner" role="alert" hidden></p>
@@ -66,7 +127,7 @@
     <section class="empty-state" id="empty-state">
       <h2 class="empty-title">One forward pass, continuous random seeds</h2>
       <p class="empty-copy">
-        Enter a prompt above to stream 512&times;512 images locally on Apple Silicon. Each frame reports its generation time alongside the running total.
+        Enter a prompt above to stream images locally on Apple Silicon at your chosen size (native 512&times;512 render, center-cropped then resized). Each frame reports its generation time alongside the running total.
       </p>
       <div class="sample-prompts" id="sample-prompts" aria-label="Example prompts">
         <button type="button" class="chip" data-prompt="A lone pine tree on a small island in a calm lake at dawn.">
@@ -88,6 +149,8 @@
       <div class="active-prompt-bar" id="active-prompt-bar">
         <span class="active-prompt-label">Prompt</span>
         <span class="active-prompt-text" id="active-prompt-text"></span>
+        <span class="enhance-badge" id="enhance-badge" hidden></span>
+        <span class="active-dims" id="active-dims"></span>
       </div>
       <div class="image-grid" id="image-grid" aria-live="polite"></div>
     </section>

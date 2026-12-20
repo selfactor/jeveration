@@ -1,6 +1,6 @@
 # Jeveration MLX Local Web Demo
 
-A minimal local web demo for [Jeveration](https://github.com/c2p-cmd/jeveration-mlx-port) on Apple Silicon (MLX). Enter a single prompt and watch 512×512 single-forward-pass images stream into a contact-sheet grid with random seeds, per-image timing, and cumulative total time.
+A minimal local web demo for [Jeveration](https://github.com/c2p-cmd/jeveration-mlx-port) on Apple Silicon (MLX). Enter a single prompt and watch single-forward-pass images stream into a contact-sheet grid with random seeds, per-image timing, and cumulative total time. The model always renders natively at 512×512; the size controls center-crop and resize each frame to your chosen dimensions (64–2048 px per side).
 
 ## Requirements
 
@@ -28,7 +28,9 @@ A minimal local web demo for [Jeveration](https://github.com/c2p-cmd/jeveration-
    - Enter a prompt and press **Generate** to continuously generate images with random seeds.
    - Click **Stop** to interrupt the loop.
    - Click **Clear** to wipe the grid and return to the empty state.
-   - Click any generated image to inspect it at full 512×512 resolution.
+   - Click any generated image to inspect it at full resolution.
+   - Use the **Size** preset or width/height fields to pick an output size before generating.
+   - Optionally tick **Enhance prompt with Selfactor** to rewrite your prompt once per run via the `imagePromptEnhance` workload (round-robin over `codex-terra`, `claude-sonnet`, `muse-ember`; defined in [`.selfactor/model.yaml`](.selfactor/model.yaml)). The UI shows which model enhanced the prompt. If you leave the size untouched, dimensions suggested by the enhancer are applied; sizes you chose always win. If enhancement fails, generation continues with your original prompt.
 
 ## CLI Demo
 

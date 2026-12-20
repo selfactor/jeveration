@@ -6,9 +6,13 @@ import argparse
 import base64
 import concurrent.futures
 import io
+import itertools
 import json
 import logging
+import re
 import secrets
+import shutil
+import subprocess
 import sys
 import threading
 import time
@@ -34,6 +38,19 @@ logger = logging.getLogger("jeveration-demo")
 MAX_BODY_BYTES = 8192
 MAX_PROMPT_LEN = 1500
 
+# The model always renders at this fixed native size; requested output
+# dimensions are applied afterwards as a center-crop plus resize (see
+# fit_dimensions). AX-WEB-DIM-VALIDATION bounds every request.
+NATIVE_SIZE = 512
+MIN_DIMENSION = 64
+MAX_DIMENSION = 2048
+
+# Selfactor workload used for optional prompt enhancement. Its route comes
+# from models.workloads.imagePromptEnhance (.selfactor/model.yaml in this
+# repo, or the global Selfactor config); attempts rotate round-robin.
+ENHANCE_WORKLOAD = "imagePromptEnhance"
+ENHANCE_TIMEOUT_SECONDS = 90
+
 STATIC_FILES: dict[str, tuple[str, str]] = {
     "/": ("index.html", "text/html; charset=utf-8"),
     "/index.html": ("index.html", "text/html; charset=utf-8"),
@@ -51,6 +68,205 @@ CSP_HEADER = (
     "base-uri 'none'; "
     "frame-ancestors 'none'"
 )
+
+
+def _validate_dimension(payload: dict[str, Any], key: str) -> int:
+    if key not in payload:
+        return NATIVE_SIZE
+    value = payload[key]
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, int)
+        or not (MIN_DIMENSION <= value <= MAX_DIMENSION)
+    ):
+        raise ValueError(f"{key} must be an integer between {MIN_DIMENSION} and {MAX_DIMENSION}")
+    return value
+
+
+def validate_dimensions(payload: dict[str, Any]) -> tuple[int, int]:
+    """Requested (width, height) from a request payload. AX-WEB-DIM-VALIDATION."""
+    return _validate_dimension(payload, "width"), _validate_dimension(payload, "height")
+
+
+def fit_dimensions(image: Image.Image, width: int, height: int) -> Image.Image:
+    """Center-crop `image` to the target aspect ratio, then resize to (width, height)."""
+    src_w, src_h = image.size
+    target_aspect = width / height
+    if src_w / src_h > target_aspect:
+        crop_w = max(1, round(src_h * target_aspect))
+        left = (src_w - crop_w) // 2
+        box = (left, 0, left + crop_w, src_h)
+    elif src_w / src_h < target_aspect:
+        crop_h = max(1, round(src_w / target_aspect))
+        top = (src_h - crop_h) // 2
+        box = (0, top, src_w, top + crop_h)
+    else:
+        box = (0, 0, src_w, src_h)
+    fitted = image.crop(box) if box != (0, 0, src_w, src_h) else image
+    if fitted.size != (width, height):
+        fitted = fitted.resize((width, height), Image.LANCZOS)
+    return fitted
+
+
+def parse_enhance_output(text: str) -> tuple[str | None, tuple[int, int] | None]:
+    """Extract (prompt, suggested dimensions) from an enhancer reply.
+
+    Accepts a JSON object {"prompt": ..., "width": ..., "height": ...}
+    (optionally fenced or surrounded by prose) or, failing that, plain
+    text as the prompt with no suggested dimensions.
+    """
+    if not text or not text.strip():
+        return None, None
+    match = re.search(r"\{.*\}", text, re.DOTALL)
+    if match:
+        try:
+            data = json.loads(match.group(0))
+        except json.JSONDecodeError:
+            return None, None
+        if not isinstance(data, dict):
+            return None, None
+        if "prompt" not in data:
+            # Vendor JSON envelopes (e.g. claude --output-format json) carry
+            # the model's reply text in a wrapper field; unwrap and re-parse.
+            for key in ("result", "text", "content", "response"):
+                wrapped = data.get(key)
+                if isinstance(wrapped, str) and wrapped.strip():
+                    return parse_enhance_output(wrapped)
+        prompt = data.get("prompt")
+        if not isinstance(prompt, str) or not prompt.strip():
+            return None, None
+        dims: tuple[int, int] | None = None
+        width, height = data.get("width"), data.get("height")
+        if (
+            isinstance(width, int)
+            and not isinstance(width, bool)
+            and isinstance(height, int)
+            and not isinstance(height, bool)
+            and MIN_DIMENSION <= width <= MAX_DIMENSION
+            and MIN_DIMENSION <= height <= MAX_DIMENSION
+        ):
+            dims = (width, height)
+        return prompt.strip()[:MAX_PROMPT_LEN], dims
+    cleaned = text.strip()
+    if cleaned.startswith("```"):
+        cleaned = re.sub(r"^```[a-zA-Z]*\s*|\s*```$", "", cleaned).strip()
+    if len(cleaned) >= 2 and cleaned[0] in "\"'" and cleaned[-1] == cleaned[0]:
+        cleaned = cleaned[1:-1].strip()
+    if not cleaned:
+        return None, None
+    return cleaned[:MAX_PROMPT_LEN], None
+
+
+def rotate_attempts(attempts: list[Any], start: int) -> list[Any]:
+    """Round-robin order: attempts starting at `start` (mod len), then wrapping."""
+    if not attempts:
+        return []
+    offset = start % len(attempts)
+    return list(attempts[offset:]) + list(attempts[:offset])
+
+
+def build_enhance_instruction(prompt: str) -> str:
+    return (
+        "You are enhancing a prompt for a text-to-image model. Rewrite the user's prompt into a richer, "
+        "more detailed image prompt (subject, setting, lighting, style, mood) without changing its core "
+        "request. Also choose output dimensions that suit the subject (for example landscape 1280x720 for "
+        "scenes, portrait 720x1280 for people, square 1024x1024 when unsure); width and height must be "
+        "multiples of 16 between 256 and 2048.\n"
+        'Reply with ONLY a JSON object and nothing else: {"prompt": "...", "width": 1280, "height": 720}\n\n'
+        f"User prompt: {prompt}"
+    )
+
+
+class EnhanceError(Exception):
+    """Prompt enhancement could not be completed; callers fall back to the original prompt."""
+
+
+_enhance_counter = itertools.count()
+_enhance_counter_lock = threading.Lock()
+
+
+def _next_enhance_start() -> int:
+    with _enhance_counter_lock:
+        return next(_enhance_counter)
+
+
+def _run_self_json(args: list[str], *, input_text: str | None = None, timeout: int = 30) -> Any:
+    proc = subprocess.run(
+        args, cwd=str(ROOT), input=input_text, capture_output=True, text=True, timeout=timeout
+    )
+    if proc.returncode != 0:
+        detail = (proc.stderr or proc.stdout or "").strip()[:200]
+        raise EnhanceError(f"`self {' '.join(args[1:3])}` failed: {detail}")
+    try:
+        return json.loads(proc.stdout)
+    except json.JSONDecodeError as exc:
+        raise EnhanceError("Unexpected output from the Selfactor CLI") from exc
+
+
+def enhance_prompt(prompt: str) -> dict[str, Any]:
+    """Enhance `prompt` via the imagePromptEnhance workload, round-robin over its route.
+
+    Returns {"prompt", "provider", "model", "width", "height"} where
+    width/height are the enhancer's suggested dimensions (or None).
+    Raises EnhanceError when no attempt succeeds (AX-WEB-ENHANCE-FALLBACK).
+    """
+    self_bin = shutil.which("self")
+    if not self_bin:
+        raise EnhanceError("Selfactor CLI (self) not found on PATH")
+    instruction = build_enhance_instruction(prompt)
+    try:
+        route = _run_self_json([self_bin, "model", "route", ENHANCE_WORKLOAD, "--json"])
+    except (EnhanceError, subprocess.SubprocessError, OSError) as exc:
+        raise EnhanceError(f"Could not resolve workload {ENHANCE_WORKLOAD}") from exc
+    if not isinstance(route, dict):
+        route = {}
+    attempts = route.get("attempts") or route.get("route", {}).get("attempts") or []
+    if not attempts:
+        raise EnhanceError(f"Workload {ENHANCE_WORKLOAD} has no model route")
+
+    errors: list[str] = []
+    for attempt in rotate_attempts(attempts, _next_enhance_start()):
+        provider, model = attempt.get("provider"), attempt.get("model")
+        label = f"{provider}/{model}"
+        if not provider or not model:
+            continue
+        try:
+            built = _run_self_json(
+                [self_bin, "model", "attempt", "--provider", provider, "--model", model],
+                input_text=instruction,
+            )
+            argv = built.get("argv") or []
+            if not argv:
+                errors.append(f"{label}: no argv returned")
+                continue
+            proc = subprocess.run(
+                argv,
+                cwd=str(ROOT),
+                input=instruction,
+                capture_output=True,
+                text=True,
+                timeout=ENHANCE_TIMEOUT_SECONDS,
+            )
+        except (EnhanceError, subprocess.SubprocessError, OSError) as exc:
+            errors.append(f"{label}: {exc}")
+            continue
+        if proc.returncode != 0:
+            errors.append(f"{label}: exited {proc.returncode}")
+            continue
+        enhanced, dims = parse_enhance_output(proc.stdout or "")
+        if enhanced:
+            return {
+                "prompt": enhanced,
+                "provider": provider,
+                "model": model,
+                "width": dims[0] if dims else None,
+                "height": dims[1] if dims else None,
+            }
+        errors.append(f"{label}: unparsable output")
+    raise EnhanceError(
+        f"Prompt enhancement failed on all attempts for {ENHANCE_WORKLOAD} "
+        f"({'; '.join(errors[:3]) if errors else 'no usable attempts'})"
+    )
 
 
 class ModelState:
@@ -159,6 +375,8 @@ class DemoHandler(BaseHTTPRequestHandler):
                     "weights": state.weights_dir.name,
                     "load_time_ms": state.load_time_ms,
                     "error": state.error,
+                    "enhance_workload": ENHANCE_WORKLOAD,
+                    "enhance_available": shutil.which("self") is not None,
                 },
             )
             return
@@ -183,7 +401,7 @@ class DemoHandler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:  # noqa: N802
         path = urlparse(self.path).path
-        if path != "/api/generate":
+        if path not in ("/api/generate", "/api/enhance"):
             self._send_json(HTTPStatus.NOT_FOUND, {"error": "Not found"})
             return
 
@@ -233,6 +451,16 @@ class DemoHandler(BaseHTTPRequestHandler):
             )
             return
 
+        if path == "/api/enhance":
+            self._handle_enhance(payload, prompt)
+            return
+
+        try:
+            width, height = validate_dimensions(payload)
+        except ValueError as exc:
+            self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+            return
+
         state = self.model_state
         if state.status == "loading":
             self._send_json(HTTPStatus.SERVICE_UNAVAILABLE, {"error": "Model is still loading"})
@@ -250,7 +478,7 @@ class DemoHandler(BaseHTTPRequestHandler):
             image_arr, duration_ms = state.generate(prompt, seed)
 
             buf = io.BytesIO()
-            Image.fromarray(image_arr).save(buf, format="PNG")
+            fit_dimensions(Image.fromarray(image_arr), width, height).save(buf, format="PNG")
             encoded = base64.b64encode(buf.getvalue()).decode("ascii")
 
             self._send_json(
@@ -259,6 +487,8 @@ class DemoHandler(BaseHTTPRequestHandler):
                     "image": f"data:image/png;base64,{encoded}",
                     "seed": seed,
                     "duration_ms": duration_ms,
+                    "width": width,
+                    "height": height,
                 },
             )
         except BrokenPipeError:
@@ -268,6 +498,61 @@ class DemoHandler(BaseHTTPRequestHandler):
             self._send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": "Image generation failed"})
         finally:
             state.infer_lock.release()
+
+    def _handle_enhance(self, payload: dict[str, Any], prompt: str) -> None:
+        """POST /api/enhance: enhance a prompt via the Selfactor workload.
+
+        Always answers HTTP 200 for a valid prompt: on enhancement failure the
+        original prompt is returned with enhanced=false and an error message
+        (AX-WEB-ENHANCE-FALLBACK). Effective dimensions follow
+        AX-WEB-ENHANCE-PRECEDENCE: user-chosen dimensions win; otherwise the
+        enhancer's suggested dimensions apply; otherwise the requested
+        dimensions (defaulting to the native size) stand.
+        """
+        try:
+            width, height = validate_dimensions(payload)
+        except ValueError as exc:
+            self._send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+            return
+
+        chosen = payload.get("dimensions_chosen") is True
+        response: dict[str, Any] = {
+            "original_prompt": prompt,
+            "width": width,
+            "height": height,
+            "suggested_width": None,
+            "suggested_height": None,
+            "dimensions_source": "user" if chosen else "default",
+            "provider": None,
+            "model": None,
+        }
+        try:
+            result = enhance_prompt(prompt)
+        except EnhanceError as exc:
+            logger.info("Prompt enhancement unavailable: %s", exc)
+            self._send_json(
+                HTTPStatus.OK,
+                {**response, "prompt": prompt, "enhanced": False, "error": str(exc)},
+            )
+            return
+
+        suggested = None
+        if result.get("width") and result.get("height"):
+            suggested = (result["width"], result["height"])
+            response["suggested_width"], response["suggested_height"] = suggested
+        if suggested and not chosen:
+            response["width"], response["height"] = suggested
+            response["dimensions_source"] = "model"
+        self._send_json(
+            HTTPStatus.OK,
+            {
+                **response,
+                "prompt": result["prompt"],
+                "enhanced": True,
+                "provider": result["provider"],
+                "model": result["model"],
+            },
+        )
 
     def _method_not_allowed(self) -> None:
         self.send_response(HTTPStatus.METHOD_NOT_ALLOWED)
